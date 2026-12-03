@@ -192,8 +192,25 @@ async function syncTransactions(sql: Sql, itemId: string, token: string, startCu
   throw new PlaidError('Bank data kept changing while reading it. Try again in a minute.', 'SYNC_RETRY', 503);
 }
 
+/**
+ * Account balances. /accounts/get only returns what Plaid last cached (often hours old), so ask the bank for
+ * live numbers with /accounts/balance/get first. Some banks cannot answer that; then use the cached numbers
+ * rather than fail the whole sync. A login problem still stops the sync so the Reconnect button shows.
+ */
+async function fetchAccounts(token: string): Promise<{ accounts: any[]; live: boolean }> {
+  try {
+    const r = await plaid<{ accounts: any[] }>('/accounts/balance/get', { access_token: token });
+    return { accounts: r.accounts, live: true };
+  } catch (e) {
+    if (e instanceof PlaidError && e.code === 'ITEM_LOGIN_REQUIRED') throw e;
+    console.warn('[sync] live balances unavailable, using cached ones', e instanceof Error ? e.message : String(e));
+    const r = await plaid<{ accounts: any[] }>('/accounts/get', { access_token: token });
+    return { accounts: r.accounts, live: false };
+  }
+}
+
 async function syncAccounts(sql: Sql, itemId: string, token: string): Promise<void> {
-  const { accounts } = await plaid<{ accounts: any[] }>('/accounts/get', { access_token: token });
+  const { accounts } = await fetchAccounts(token);
   const now = new Date().toISOString();
   for (const a of accounts) {
     await sql.query(

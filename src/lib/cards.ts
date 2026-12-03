@@ -38,6 +38,16 @@ export function needsAttention(state: CardState): boolean {
   return state === 'overdue' || state === 'due-soon';
 }
 
+/** The last statement balance next to what is owed right now. `since` is new charges (or payments, if negative) after the statement closed. */
+export function statementInfo(
+  c: Pick<CardLiability, 'statement_balance' | 'statement_date'> | null,
+  current: number | null,
+): { statement: number; closed: string | null; since: number } | null {
+  if (!c || c.statement_balance == null) return null;
+  const since = current == null ? 0 : Math.round((current - c.statement_balance) * 100) / 100;
+  return { statement: c.statement_balance, closed: c.statement_date, since };
+}
+
 export function appleFrequency(months: number | null): string {
   if (months === 0.25) return 'weekly';
   if (months === 1) return 'monthly';

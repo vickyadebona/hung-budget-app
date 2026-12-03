@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Landmark, MoreHorizontal, Plus, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { Summary } from '@/lib/summary';
-import { APR_LABEL, DEFERRAL_KINDS, DEFERRAL_LABEL, type Apr, type AprType, type DeferralKind, type DeferralPlan, type DeferralSummary } from '@/lib/cards';
+import { APR_LABEL, DEFERRAL_KINDS, statementInfo, DEFERRAL_LABEL, type Apr, type AprType, type DeferralKind, type DeferralPlan, type DeferralSummary } from '@/lib/cards';
 import type { Notice } from '@/lib/budget-rules';
 import { Notices } from './Budget';
-import { api, money } from './shared';
+import { api, money, syncProblem, type SyncOutcome } from './shared';
 import { Empty, PageHeader, Section } from './Section';
 
 declare global {
@@ -67,12 +67,18 @@ function AccountList({ accounts, bankName }: { accounts: Account[]; bankName: (i
 const longDay = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', d.slice(0, 4) === String(new Date().getFullYear()) ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
 const inDays = (n: number | null) => (n === null ? '' : n === 0 ? ' (today)' : n === 1 ? ' (tomorrow)' : n > 1 ? ` (in ${n} days)` : '');
 
+/** Sum of the last statement balances the banks shared, or null when none did. */
+function statementTotal(cards: Card[]): number | null {
+  const known = cards.map((c) => c.details?.statement_balance).filter((v): v is number => typeof v === 'number');
+  return known.length ? known.reduce((n, v) => n + v, 0) : null;
+}
+
 function cardLine(c: Card): string {
   const d = c.details;
   switch (c.state) {
     case 'overdue': return d?.next_due ? `Payment overdue: ${money(d.minimum ?? 0)} minimum was due ${longDay(d.next_due)}` : 'Payment overdue';
     case 'due-soon':
-    case 'due': return `${money(d!.minimum ?? 0)} minimum due ${longDay(d!.next_due!)}${inDays(c.daysLeft)}${d!.statement_balance != null ? ` · statement ${money(d!.statement_balance)}` : ''}`;
+    case 'due': return `${money(d!.minimum ?? 0)} minimum due ${longDay(d!.next_due!)}${inDays(c.daysLeft)}`;
     case 'paid': return `Paid ${money(d!.last_payment ?? 0)} on ${longDay(d!.last_payment_date!)}${d!.next_due ? ` · next due ${longDay(d!.next_due)}` : ''}`;
     case 'nothing-due': return 'No payment due';
     default: return 'Due date not shared yet';
@@ -293,7 +299,7 @@ export default function Dashboard({ initial, userName, userEmail, demo = false, 
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-4 pb-6">
       <PageHeader title="Overview" subtitle={`Hi ${userName.split(' ')[0]}`}>
           <Button variant="outline" size="lg" disabled={!!busy || data.items.length === 0} loading={busyKey === 'refresh'}
-            onClick={() => run('Refreshing', async () => { await api('/api/sync', {}); await refresh(); }, 'refresh')}>
+            onClick={() => run('Refreshing', async () => { const { results } = await api<{ results: SyncOutcome[] }>('/api/sync', {}); await refresh(); const problem = syncProblem(results); if (problem) throw new Error(problem); }, 'refresh')}>
             <RefreshCw /> Refresh
           </Button>
       </PageHeader>
@@ -414,7 +420,7 @@ export default function Dashboard({ initial, userName, userEmail, demo = false, 
         )}
       </Section>
 
-      <Section title="Credit cards" aside={data.cards.length ? `${money(total(data.cards))} owed` : undefined}>
+      <Section title="Credit cards" aside={data.cards.length ? `${money(total(data.cards))} owed${statementTotal(data.cards) != null ? ` · ${money(statementTotal(data.cards)!)} on statements` : ''}` : undefined}>
         {data.cards.length === 0 ? <Empty>No credit cards linked yet.</Empty> : (
           <ul className="divide-y">
             {data.cards.map((c) => (
@@ -435,6 +441,18 @@ export default function Dashboard({ initial, userName, userEmail, demo = false, 
                   {cardLine(c)}
                   <span className="text-muted-foreground"> · {bankName(c.item_id)}{c.shared && ' · shared'}</span>
                 </p>
+                {(() => {
+                  const st = statementInfo(c.details, c.current);
+                  if (!st) return null;
+                  return (
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      Statement balance <span className="font-medium text-foreground">{money(st.statement)}</span>
+                      {st.closed && ` (closed ${longDay(st.closed)})`}
+                      {st.since > 0 && ` · ${money(st.since)} new since`}
+                      {st.since < 0 && ` · ${money(-st.since)} paid or credited since`}
+                    </p>
+                  );
+                })()}
                 {rateLine(c) && <p className="text-xs text-muted-foreground">{rateLine(c)}</p>}
                 <Deferrals card={c} busy={!!busy} savingKey={busyKey}
                   onSave={(d) => run('Saving', async () => { await api('/api/cards/deferral', d); await refresh(); }, `deferral:${c.id}`)}
