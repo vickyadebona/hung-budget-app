@@ -11,7 +11,7 @@ import Alerts, { type AlertsData } from './Alerts';
 import Settings from './Settings';
 import PageSkeleton from './Skeleton';
 import { Button } from '@/components/ui/button';
-import { api } from './shared';
+import { api, syncProblem, type SyncOutcome } from './shared';
 import type { Summary } from '@/lib/summary';
 import type { Budget as BudgetData } from '@/lib/budget';
 
@@ -107,8 +107,10 @@ export default function App({ month, userName, userEmail, demo = false }: { mont
 
   // Pull the latest from the banks, then reload what every page shows. Used by Transactions and Recurring.
   const syncBanks = useCallback(async () => {
-    await api('/api/sync', {});
+    const { results } = await api<{ results: SyncOutcome[] }>('/api/sync', {});
     setSummary(await api<Summary>('/api/summary'));
+    const problem = syncProblem(results);
+    if (problem) throw new Error(problem);
   }, []);
   // Re-read the summary only (no bank sync). Used after you mark a subscription cancelled, yearly, and so on.
   const reloadSummary = useCallback(async () => {

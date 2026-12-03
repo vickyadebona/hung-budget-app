@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deferralPlans, type Deferral } from '../src/lib/cards.ts';
+import { deferralPlans, statementInfo, type Deferral } from '../src/lib/cards.ts';
 
 const d = (id: string, amount: number | null, ends: string, kind: Deferral['kind'] = 'deferred'): Deferral => ({ id, kind, label: '', amount, ends });
 
@@ -34,4 +34,12 @@ test('amounts adding up to more than the balance are flagged', () => {
 
 test('no entries: nothing deferred', () => {
   assert.deepEqual(deferralPlans([], '2026-11-17', null, 500), { plans: [], deferred: 0, rest: 500, overBalance: false });
+});
+
+test('statementInfo compares the statement with what is owed now', () => {
+  const c = { statement_balance: 420.5, statement_date: '2026-11-14' };
+  assert.deepEqual(statementInfo(c, 500), { statement: 420.5, closed: '2026-11-14', since: 79.5 });
+  assert.equal(statementInfo(c, 400)!.since, -20.5);
+  assert.equal(statementInfo({ statement_balance: null, statement_date: null }, 10), null);
+  assert.equal(statementInfo(null, 10), null);
 });
