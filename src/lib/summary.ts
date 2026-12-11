@@ -7,6 +7,7 @@ import { linkFrequency, sameMerchant } from './link';
 import { appleFrequency, cardState, cleanAprs, daysUntil, deferralPlans, interestCharged, needsAttention, zeroAprs, type Deferral, type DeferralKind, type DeferralPlan } from './cards';
 import { sharedAccounts } from './dedupe';
 import { judge, MARKS, type Mark } from './subscriptions';
+import { addDays, todayLA } from './calendar';
 
 // Bank-side lumps that the Apple receipts break down item by item.
 // Bank-side charges that are really Apple. Plaid often names these just "Apple"; PayPal shows "PAYPAL *APPLE.COM BILL".
@@ -84,7 +85,7 @@ export async function getSummary() {
       previousAmount: c.previousAmount as number | null,
     }));
 
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+  const today = todayLA();
 
   // Apple subscriptions from Gmail receipts. When there are any, the bank's single "Apple" charge is replaced by the real list.
   const apple = await appleSubscriptions(today);
@@ -139,7 +140,7 @@ export async function getSummary() {
   const all = judged.filter((r) => r.status === 'active').sort((a, b) => b.monthly - a.monthly);
   const possiblyCancelled = judged.filter((r) => r.status === 'possibly-cancelled').sort((a, b) => (b.lastDate ?? '').localeCompare(a.lastDate ?? ''));
   const stopped = judged.filter((r) => r.status === 'cancelled' || r.status === 'hidden').sort((a, b) => a.label.localeCompare(b.label));
-  const horizon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const horizon = addDays(today, 30); // from the Los Angeles date, like today
 
   // Credit cards with their statement details (when the bank shares them).
   const liab = none ? [] : (await sql.query('SELECT * FROM card_liabilities WHERE item_id = ANY($1)', [ids])).rows;

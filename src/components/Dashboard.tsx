@@ -259,11 +259,14 @@ export default function Dashboard({ initial, userName, userEmail, demo = false, 
       },
       onExit: (err: { error_code?: string; error_message?: string; display_message?: string } | null, meta: unknown) => {
         forgetToken();
+        const newLink = !mode.itemId;
+        if (err || newLink) {
+          void fetch('/api/plaid/link-event', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ event: 'exit', newLink, error: err, metadata: meta }),
+          }).catch(() => {});
+        }
         if (!err) return; // closed by choice
-        void fetch('/api/plaid/link-event', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ event: 'exit', error: err, metadata: meta }),
-        }).catch(() => {});
         setError(`${err.display_message || err.error_message || 'The bank sign-in stopped with an error.'}${err.error_code ? ` (${err.error_code})` : ''}`);
       },
     });

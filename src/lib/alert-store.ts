@@ -109,9 +109,16 @@ export async function dismissAlert(id: string, email: string, undo = false): Pro
 
 /**
  * The daily email for one person: alerts they have not been emailed about and nobody dismissed.
- * Marks them as sent, so each one is emailed once. Returns null when there is nothing new (no email that day).
+ * Returns null when there is nothing new (no email that day).
+ * With confirm, nothing is marked yet: the script calls markSent with the ids once the email has gone out,
+ * so an email that fails to send is tried again the next day. Without it (scripts copied before this
+ * existed), the alerts are marked as sent straight away, as before.
  */
-export async function digestFor(email: string, appUrl: string): Promise<{ subject: string; text: string; count: number } | null> {
+export async function digestFor(
+  email: string,
+  appUrl: string,
+  confirm = false,
+): Promise<{ subject: string; text: string; count: number; ids: string[] } | null> {
   const sql = await db();
   if (!(await emailOn(sql, email))) return null;
   const { alerts } = await getAlerts();
@@ -119,12 +126,19 @@ export async function digestFor(email: string, appUrl: string): Promise<{ subjec
   const fresh: Alert[] = alerts.filter((a) => !a.dismissed && !sent.has(a.id));
   const mail = digestEmail(fresh, appUrl);
   if (!mail) return null;
+  const ids = fresh.map((a) => a.id);
+  if (!confirm) await markSent(email, ids);
+  return { ...mail, count: fresh.length, ids };
+}
+
+/** Records that these alerts were emailed to this person, so they are not emailed again. */
+export async function markSent(email: string, ids: string[]): Promise<void> {
+  const sql = await db();
   const now = new Date().toISOString();
-  for (const a of fresh) {
-    await sql.query('INSERT INTO alert_sent (owner_email, id, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [email, a.id, now]);
+  for (const id of ids) {
+    await sql.query('INSERT INTO alert_sent (owner_email, id, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [email, id, now]);
   }
   await sql.query('DELETE FROM alert_sent WHERE sent_at < $1', [new Date(Date.now() - 180 * 86400000).toISOString()]);
-  return { ...mail, count: fresh.length };
 }
 
 export async function lastDigest(email: string): Promise<string | null> {

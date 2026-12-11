@@ -17,6 +17,11 @@ const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '
 const parts = (date: string) => date.split('-').map(Number) as [number, number, number];
 const daysIn = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 
+/** Today's date (YYYY-MM-DD) in Los Angeles, the household's time zone. The server's clock runs on UTC. */
+export function todayLA(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(now);
+}
+
 export function addDays(date: string, n: number): string {
   return new Date(Date.parse(date + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 }

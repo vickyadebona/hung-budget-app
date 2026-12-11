@@ -53,5 +53,5 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   context.locals.user = session;
   // Demo viewers get the made-up database for the whole request; the real one is out of reach.
-  return session.demo === true ? runAsDemo(() => next()) : next();
+  return session.demo === true ? runAsDemo(session.sid ?? 'demo', () => next()) : next();
 });

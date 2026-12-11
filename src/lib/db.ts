@@ -219,20 +219,56 @@ let ready: Promise<Sql> | null = null;
  * A demo sign-in runs every request inside demoScope. db() then hands back a separate in-memory database
  * filled with made-up data, so nothing a demo viewer sees or does can reach the real one.
  */
-const demoScope = new AsyncLocalStorage<true>();
-let demoReady: Promise<Sql> | null = null;
+const demoScope = new AsyncLocalStorage<string>();
 
-export const inDemo = (): boolean => demoScope.getStore() === true;
-export const runAsDemo = <T>(fn: () => T): T => demoScope.run(true, fn);
+export const inDemo = (): boolean => demoScope.getStore() !== undefined;
+/** Runs fn with the demo database of one visitor (their demo sign-in's id). */
+export const runAsDemo = <T>(visitor: string, fn: () => T): T => demoScope.run(visitor || 'demo', fn);
 
-async function connectDemo(): Promise<Sql> {
+/*
+ * Each demo visitor gets their own copy, so nothing one of them changes is seen by another.
+ * Copies live in memory only. A few are kept at once; the least recently used one is dropped
+ * (that visitor simply starts again from fresh made-up data), as is any left alone for DEMO_IDLE_MS.
+ */
+const DEMO_MAX = 4;
+const DEMO_IDLE_MS = 30 * 60000;
+const demos = new Map<string, { db: Promise<Sql>; close: () => Promise<void>; used: number }>();
+
+function dropDemo(visitor: string) {
+  const d = demos.get(visitor);
+  if (!d) return;
+  demos.delete(visitor);
+  void d.close().catch(() => {});
+}
+
+async function connectDemo(): Promise<{ sql: Sql; close: () => Promise<void> }> {
   const { PGlite } = await import('@electric-sql/pglite');
   const pg = new PGlite(); // memory only: never written to disk, gone when the server restarts
   const sql: Sql = { query: (text, params) => pg.query(text, (params ?? []) as any[]) as any };
   for (const stmt of SCHEMA) await sql.query(stmt);
   const { seedDemo } = await import('./demo');
   await seedDemo(sql);
-  return sql;
+  return { sql, close: () => pg.close() };
+}
+
+function demoDb(visitor: string): Promise<Sql> {
+  const now = Date.now();
+  for (const [v, d] of demos) if (now - d.used > DEMO_IDLE_MS) dropDemo(v);
+  const have = demos.get(visitor);
+  if (have) {
+    have.used = now;
+    demos.delete(visitor);
+    demos.set(visitor, have); // keep the map in least-recently-used order
+    return have.db;
+  }
+  while (demos.size >= DEMO_MAX) dropDemo(demos.keys().next().value!);
+  let close: () => Promise<void> = async () => {};
+  const db = connectDemo().then(
+    (c) => { close = c.close; return c.sql; },
+    (e) => { demos.delete(visitor); throw e; },
+  );
+  demos.set(visitor, { db, close: () => db.then(() => close(), () => {}), used: now });
+  return db;
 }
 
 async function connect(): Promise<Sql> {
@@ -255,10 +291,8 @@ async function connect(): Promise<Sql> {
 }
 
 export function db(): Promise<Sql> {
-  if (inDemo()) {
-    if (!demoReady) demoReady = connectDemo().catch((e) => { demoReady = null; throw e; });
-    return demoReady;
-  }
+  const visitor = demoScope.getStore();
+  if (visitor !== undefined) return demoDb(visitor);
   if (!ready) ready = connect().catch((e) => { ready = null; throw e; });
   return ready;
 }

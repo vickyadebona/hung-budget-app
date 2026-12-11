@@ -1,9 +1,9 @@
 ---
 import Base from '@/layouts/Base.astro';
 import { buttonVariants } from '@/components/ui/button';
-import { demoEnabled, googleConfigured, env } from '../../lib/auth';
+import { demoEnabled, devSignInAllowed, googleConfigured } from '../../lib/auth';
 const google = googleConfigured();
-const dev = env('AUTH_DEV') === '1';
+const dev = devSignInAllowed();
 const demo = demoEnabled();
 const error = Astro.url.searchParams.get('error');
 const messages: Record<string, string> = {

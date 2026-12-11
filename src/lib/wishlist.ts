@@ -1,3 +1,4 @@
+import { todayLA } from './calendar';
 import { db, type Sql } from './db';
 import { assess, saleSeason, type Assessment, type SaleSeason } from './deals';
 import { checkPrice } from './price-fetch';
@@ -32,7 +33,7 @@ export interface WishItem extends Assessment {
 
 export interface Wishlist { items: WishItem[]; sale: SaleSeason | null; today: string }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => todayLA(); // Los Angeles, not UTC: an evening entry belongs to today
 const newId = () => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 const money = (n: unknown) => (n == null ? null : Math.round(Number(n) * 100) / 100);
 
