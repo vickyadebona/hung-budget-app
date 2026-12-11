@@ -5,6 +5,7 @@ export interface Session {
   name: string;
   exp: number; // unix seconds
   demo?: boolean; // a demo viewer: sees only made-up data (see db.ts)
+  sid?: string; // demo only: which visitor, so each one gets their own copy of the made-up data
 }
 
 export const COOKIE = 'bud_session';
@@ -31,10 +32,19 @@ export function isAllowed(email: string): boolean {
   return allowedEmails().includes(email.trim().toLowerCase());
 }
 
+/**
+ * The local sign-in shortcut (and its built-in signing secret) only works on a copy running on your own Mac:
+ * AUTH_DEV=1, data kept in ./data (no DATABASE_URL), and not on Vercel. A hosted copy with AUTH_DEV=1 left in
+ * by mistake still needs Google sign-in and a real SESSION_SECRET.
+ */
+export function devSignInAllowed(): boolean {
+  return env('AUTH_DEV') === '1' && !env('DATABASE_URL') && !env('VERCEL');
+}
+
 function secret(): string {
   const s = env('SESSION_SECRET');
   if (!s || s === 'change-me') {
-    if (env('AUTH_DEV') === '1') return 'dev-only-secret-not-for-production';
+    if (devSignInAllowed()) return 'dev-only-secret-not-for-production';
     throw new Error('SESSION_SECRET is not set. Copy .env.example to .env and fill it in.');
   }
   return s;
@@ -51,7 +61,7 @@ export function createSession(email: string, name: string, demo = false): string
     email: email.toLowerCase(),
     name,
     exp: Math.floor(Date.now() / 1000) + (demo ? DEMO_HOURS * 3600 : SESSION_DAYS * 86400),
-    ...(demo ? { demo: true } : {}),
+    ...(demo ? { demo: true, sid: crypto.randomBytes(12).toString('base64url') } : {}),
   };
   const body = b64(JSON.stringify(payload));
   return `${body}.${sign(body)}`;

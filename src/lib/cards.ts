@@ -24,8 +24,10 @@ export function cardState(c: CardLiability | null, today: string): CardState {
   if (c.is_overdue) return 'overdue';
   const owed = (c.statement_balance ?? 0) > 0 && (c.minimum ?? 1) > 0;
   if (!owed) return 'nothing-due';
-  // A payment dated on or after the statement counts as paying this statement.
-  if (c.last_payment_date && c.statement_date && c.last_payment_date >= c.statement_date && (c.last_payment ?? 0) > 0) return 'paid';
+  // A payment dated on or after the statement counts as paying this statement, but only if it covers the minimum:
+  // a $10 payment against a $35 minimum still leaves the bill due.
+  const paidEnough = (c.last_payment ?? 0) > 0 && (c.minimum == null || (c.last_payment ?? 0) >= c.minimum - 0.005);
+  if (c.last_payment_date && c.statement_date && c.last_payment_date >= c.statement_date && paidEnough) return 'paid';
   if (!c.next_due) return 'unknown';
   const days = daysUntil(c.next_due, today);
   if (days < 0) return 'overdue';
@@ -115,7 +117,8 @@ export function promoPlan(ends: string, today: string, zeroBalance: number | nul
   const balance = Math.max(0, zeroBalance ?? cardBalance ?? 0);
   const paymentsLeft = daysLeft <= 0 ? 0 : Math.max(1, Math.floor(daysLeft / 30.44));
   const level: PromoLevel = daysLeft < 0 ? 'ended' : daysLeft <= PROMO_URGENT_DAYS ? 'urgent' : daysLeft <= PROMO_SOON_DAYS ? 'soon' : 'ok';
-  const monthly = daysLeft < 0 || balance <= 0 ? null : Math.ceil(balance / paymentsLeft);
+  // On the last day there are no monthly payments left: the whole balance is due today.
+  const monthly = daysLeft < 0 || balance <= 0 ? null : daysLeft === 0 ? Math.ceil(balance) : Math.ceil(balance / paymentsLeft);
   return { ends, daysLeft, level, balance, paymentsLeft, monthly };
 }
 
@@ -142,9 +145,14 @@ export interface DeferralSummary { plans: DeferralPlan[]; deferred: number; rest
 export function deferralPlans(list: Deferral[], today: string, zeroBalance: number | null, cardBalance: number | null): DeferralSummary {
   const owed = Math.max(0, cardBalance ?? 0);
   const fixed = list.reduce((n, d) => n + (d.amount ?? 0), 0);
+  // Parts with no amount typed in share one pool (what the bank reports at 0%, else the rest of the balance)
+  // evenly, so two blank parts do not each claim all of it.
+  const blanks = list.filter((d) => d.amount == null).length;
+  const pool = zeroBalance ?? Math.max(0, owed - fixed);
+  const share = blanks ? Math.round((pool / blanks) * 100) / 100 : 0;
   const plans: DeferralPlan[] = list
     .map((d) => {
-      const amount = d.amount ?? zeroBalance ?? Math.max(0, owed - fixed);
+      const amount = d.amount ?? share;
       return { ...promoPlan(d.ends, today, amount, null), id: d.id, kind: d.kind, label: d.label, amount: d.amount };
     })
     .sort((a, b) => a.ends.localeCompare(b.ends));

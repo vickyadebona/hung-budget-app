@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deferralPlans, statementInfo, type Deferral } from '../src/lib/cards.ts';
+import { cardState, deferralPlans, promoPlan, statementInfo, type CardLiability, type Deferral } from '../src/lib/cards.ts';
 
 const d = (id: string, amount: number | null, ends: string, kind: Deferral['kind'] = 'deferred'): Deferral => ({ id, kind, label: '', amount, ends });
 
@@ -42,4 +42,28 @@ test('statementInfo compares the statement with what is owed now', () => {
   assert.equal(statementInfo(c, 400)!.since, -20.5);
   assert.equal(statementInfo({ statement_balance: null, statement_date: null }, 10), null);
   assert.equal(statementInfo(null, 10), null);
+});
+
+const stmt = (o: Partial<CardLiability>): CardLiability => ({
+  next_due: '2026-12-14', minimum: 35, statement_balance: 800, statement_date: '2026-11-20',
+  last_payment: null, last_payment_date: null, is_overdue: false, ...o,
+});
+
+test('a payment smaller than the minimum does not mark the statement paid', () => {
+  assert.equal(cardState(stmt({ last_payment: 10, last_payment_date: '2026-12-02' }), '2026-12-11'), 'due-soon');
+  assert.equal(cardState(stmt({ last_payment: 35, last_payment_date: '2026-12-02' }), '2026-12-11'), 'paid');
+  assert.equal(cardState(stmt({ minimum: null, last_payment: 10, last_payment_date: '2026-12-02' }), '2026-12-11'), 'paid');
+});
+
+test('on the day a 0% offer ends, the whole balance is due today, not Infinity a month', () => {
+  const p = promoPlan('2026-12-11', '2026-12-11', 1200, null);
+  assert.deepEqual([p.level, p.paymentsLeft, p.monthly], ['urgent', 0, 1200]);
+  assert.equal(promoPlan('2026-12-10', '2026-12-11', 1200, null).monthly, null);
+});
+
+test('two parts with no amount share the balance instead of each claiming all of it', () => {
+  const r = deferralPlans([d('bt', null, '2027-06-01', 'balance-transfer'), d('promo', null, '2027-08-01', 'promo')], '2026-11-17', null, 2000);
+  assert.deepEqual(r.plans.map((p) => p.balance), [1000, 1000]);
+  assert.equal(r.deferred, 2000);
+  assert.equal(r.overBalance, false);
 });

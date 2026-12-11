@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import { isBlockedHostname, isPrivateAddress, parseWebUrl } from './url-safety';
 import { parsePrice, type Parsed } from './price-parse';
+import { inDemo } from './db';
 
 export type Check = { status: 'ok'; parsed: Parsed } | { status: 'unreadable' | 'blocked' | 'error'; message: string };
 
@@ -35,6 +36,8 @@ async function readCapped(res: Response): Promise<string> {
 
 /** Loads a product page and reads its price. Never throws. */
 export async function checkPrice(raw: string): Promise<Check> {
+  // The demo is open to anyone, so it never makes the server fetch pages on a visitor's behalf.
+  if (inDemo()) return { status: 'error', message: 'Prices are not checked in the demo. Sign in to track real prices.' };
   const first = parseWebUrl(raw);
   if (!first) return { status: 'error', message: 'That does not look like a web link' };
   let u: URL = first;

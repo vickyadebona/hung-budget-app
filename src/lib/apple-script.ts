@@ -37,13 +37,14 @@ function setup() {
   sendAll(400);
 }
 
-// Asks the app what's new and, if there is anything, emails it to this Gmail address. Each alert is emailed once.
+// Asks the app what's new and, if there is anything, emails it to this Gmail address. Each alert is emailed once:
+// the app only marks them as sent after this script says the email went out, so a failed send is retried tomorrow.
 function sendAlerts() {
   var res = UrlFetchApp.fetch(APP_URL + '/api/alerts/digest', {
     method: 'post',
     contentType: 'application/json',
     headers: { 'x-budget-key': KEY },
-    payload: '{}',
+    payload: JSON.stringify({ confirm: true }),
     muteHttpExceptions: true,
   });
   if (res.getResponseCode() !== 200) {
@@ -52,6 +53,7 @@ function sendAlerts() {
   var mail = JSON.parse(res.getContentText()).email;
   if (!mail) { Logger.log('No new alerts'); return; }
   MailApp.sendEmail(Session.getEffectiveUser().getEmail(), mail.subject, mail.text, { name: 'Budget app' });
+  post('/api/alerts/digest', { sent: mail.ids });
   Logger.log('Emailed ' + mail.count + ' alerts');
 }
 

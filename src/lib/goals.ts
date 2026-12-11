@@ -1,3 +1,4 @@
+import { todayLA } from './calendar';
 import { db } from './db';
 import { plaidEnv } from './plaid';
 import { sharedAccounts } from './dedupe';
@@ -22,7 +23,7 @@ export interface SavingsAccount {
   extra: number; // balance not claimed by any goal
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => todayLA(); // Los Angeles, not UTC: an evening entry belongs to today
 
 export async function getGoals(): Promise<{ goals: Goal[]; accounts: SavingsAccount[] }> {
   const sql = await db();

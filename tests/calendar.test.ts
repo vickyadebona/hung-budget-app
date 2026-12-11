@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, calendarItems, datesBetween, dayTotal, stepFor } from '../src/lib/calendar.ts';
+import { addMonths, calendarItems, datesBetween, dayTotal, stepFor, todayLA } from '../src/lib/calendar.ts';
 
 test('months keep their day, and the 31st falls back to the last day of shorter months', () => {
   assert.equal(addMonths('2026-01-31', 1), '2026-02-28');
@@ -46,4 +46,9 @@ test('next month: card payments repeat as estimated dates without an amount', ()
 
 test('a paid card has nothing due', () => {
   assert.deepEqual(calendarItems('2026-11', '2026-11-01', [], [{ name: 'Visa', mask: null, details: { next_due: '2026-11-21', minimum: 35 }, state: 'paid' }], []), []);
+});
+
+test('today is the Los Angeles date, not the UTC one, in the evening', () => {
+  assert.equal(todayLA(new Date('2026-12-12T01:00:00Z')), '2026-12-11'); // 5pm on the 11th in LA
+  assert.equal(todayLA(new Date('2026-12-12T09:00:00Z')), '2026-12-12');
 });

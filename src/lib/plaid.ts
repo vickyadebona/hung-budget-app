@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { env } from './auth';
-import { db, getMeta, inDemo, setMeta, type Sql } from './db';
+import { db, getMeta, inDemo, type Sql } from './db';
 import { decrypt, encrypt, keyFromHex } from './secrets';
 import { deleteTransactions, upsertTransactions } from './txn-store';
 import { cleanAprs } from './cards';
@@ -13,7 +13,7 @@ export class PlaidError extends Error {
   code: string;
   status: number;
   constructor(message: string, code: string, status: number) {
-    super(code && code !== 'UNKNOWN' && !['NOT_CONFIGURED', 'SLOT_CAP', 'NOT_FOUND', 'NOT_SANDBOX', 'SYNC_RETRY'].includes(code) ? `${message} (${code})` : message);
+    super(code && code !== 'UNKNOWN' && !['NOT_CONFIGURED', 'SLOT_CAP', 'LINK_BUSY', 'NOT_FOUND', 'NOT_SANDBOX', 'SYNC_RETRY'].includes(code) ? `${message} (${code})` : message);
     this.code = code;
     this.status = status;
   }
@@ -67,6 +67,43 @@ export async function slotsUsed(sql: Sql): Promise<number> {
   return Number.parseInt((await getMeta(sql, SLOTS_KEY)) ?? '0', 10) || 0;
 }
 
+/** Adds one used slot in a single statement, so two links finishing together both count. */
+async function addSlot(sql: Sql): Promise<void> {
+  await sql.query(
+    `INSERT INTO meta (key, value) VALUES ($1, '1')
+     ON CONFLICT (key) DO UPDATE SET value = ((COALESCE(NULLIF(meta.value, ''), '0'))::int + 1)::text`,
+    [SLOTS_KEY],
+  );
+}
+
+/*
+ * Only one new real-bank link may be open at a time. Without this, you could both open the bank picker
+ * with one slot left, both finish, and use a slot beyond the cap (Plaid counts it the moment the bank links).
+ * The hold is "<time>|<email>"; it lapses after LINK_HOLD_MINUTES, and the same person may take it again.
+ */
+const HOLD_KEY = 'new_link_hold';
+const LINK_HOLD_MINUTES = 30;
+
+async function takeLinkHold(sql: Sql, email: string): Promise<boolean> {
+  const now = new Date();
+  const stale = new Date(now.getTime() - LINK_HOLD_MINUTES * 60000).toISOString();
+  const who = email.toLowerCase();
+  const r = await sql.query(
+    `INSERT INTO meta (key, value) VALUES ($1, $2)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+     WHERE split_part(meta.value, '|', 1) < $3 OR split_part(meta.value, '|', 2) = $4
+     RETURNING key`,
+    [HOLD_KEY, `${now.toISOString()}|${who}`, stale, who],
+  );
+  return r.rows.length > 0;
+}
+
+/** Lets the other person link a bank again: after a link finishes, or the picker was closed. */
+export async function releaseLinkHold(email: string): Promise<void> {
+  const sql = await db();
+  await sql.query(`DELETE FROM meta WHERE key = $1 AND split_part(value, '|', 2) = $2`, [HOLD_KEY, email.toLowerCase()]);
+}
+
 /* ---------- linking ---------- */
 
 /** Stable, non-identifying id for Plaid (they ask us not to send emails here). */
@@ -95,7 +132,11 @@ export async function createLinkToken(email: string, itemId?: string, consent?: 
   } else {
     if (plaidEnv() === 'production') {
       tokenKey(); // fail before the bank login, not after
+      if (!(await takeLinkHold(sql, email))) {
+        throw new PlaidError('The other person is linking a bank right now. Try again when they are done (or in 30 minutes).', 'LINK_BUSY', 409);
+      }
       if ((await slotsUsed(sql)) >= itemCap()) {
+        await releaseLinkHold(email);
         throw new PlaidError(`All ${itemCap()} bank logins on the free plan are used.`, 'SLOT_CAP', 409);
       }
     }
@@ -123,7 +164,8 @@ export async function exchangePublicToken(email: string, publicToken: string, hi
      ON CONFLICT (id) DO UPDATE SET token_enc = EXCLUDED.token_enc, status = 'ok'`,
     [item_id, email.toLowerCase(), hintName || 'Bank', encrypt(access_token, tokenKey()), plaidEnv(), new Date().toISOString()],
   );
-  if (isNew && plaidEnv() === 'production') await setMeta(sql, SLOTS_KEY, String((await slotsUsed(sql)) + 1));
+  if (isNew && plaidEnv() === 'production') await addSlot(sql);
+  await releaseLinkHold(email);
 
   try {
     const { item } = await plaid<{ item: { institution_id?: string; institution_name?: string } }>('/item/get', { access_token });
@@ -197,7 +239,11 @@ async function syncTransactions(sql: Sql, itemId: string, token: string, startCu
  * live numbers with /accounts/balance/get first. Some banks cannot answer that; then use the cached numbers
  * rather than fail the whole sync. A login problem still stops the sync so the Reconnect button shows.
  */
-async function fetchAccounts(token: string): Promise<{ accounts: any[]; live: boolean }> {
+async function fetchAccounts(token: string, live: boolean): Promise<{ accounts: any[]; live: boolean }> {
+  if (!live) {
+    const r = await plaid<{ accounts: any[] }>('/accounts/get', { access_token: token });
+    return { accounts: r.accounts, live: false };
+  }
   try {
     const r = await plaid<{ accounts: any[] }>('/accounts/balance/get', { access_token: token });
     return { accounts: r.accounts, live: true };
@@ -209,8 +255,8 @@ async function fetchAccounts(token: string): Promise<{ accounts: any[]; live: bo
   }
 }
 
-async function syncAccounts(sql: Sql, itemId: string, token: string): Promise<void> {
-  const { accounts } = await fetchAccounts(token);
+async function syncAccounts(sql: Sql, itemId: string, token: string, live: boolean): Promise<void> {
+  const { accounts } = await fetchAccounts(token, live);
   const now = new Date().toISOString();
   for (const a of accounts) {
     await sql.query(
@@ -296,8 +342,12 @@ export async function liabilitiesAllowed(itemId: string): Promise<void> {
   await sql.query(`UPDATE items SET liabilities = NULL WHERE id = $1 AND liabilities = 'consent'`, [itemId]);
 }
 
-/** Pull the latest balances, transactions and recurring charges for every linked bank. One bank failing never blocks the rest. */
-export async function syncAll(): Promise<SyncResult[]> {
+/**
+ * Pull the latest balances, transactions and recurring charges for every linked bank. One bank failing never blocks the rest.
+ * live: ask each bank for up-to-the-minute balances. Plaid bills that per call in production, so only a refresh
+ * someone tapped asks for it; the daily job uses the balances Plaid already has.
+ */
+export async function syncAll({ live = true }: { live?: boolean } = {}): Promise<SyncResult[]> {
   const sql = await db();
   if (inDemo()) {
     // Nothing to fetch: just make the demo look freshly updated.
@@ -309,7 +359,7 @@ export async function syncAll(): Promise<SyncResult[]> {
   for (const it of items) {
     try {
       const token = decrypt(it.token_enc, tokenKey());
-      await syncAccounts(sql, it.id, token);
+      await syncAccounts(sql, it.id, token, live);
       const { cursor, added } = await syncTransactions(sql, it.id, token, it.cursor ?? null);
       await sql.query(`UPDATE items SET cursor = $2, status = 'ok', last_synced_at = $3 WHERE id = $1`, [it.id, cursor, new Date().toISOString()]);
       await syncRecurring(sql, it.id, token);
