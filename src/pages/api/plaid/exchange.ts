@@ -8,7 +8,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
   if (!publicToken) return json({ error: 'Missing publicToken' }, 400);
   try {
     const itemId = await exchangePublicToken(locals.user.email, publicToken, str(body.institutionName));
-    const results = await syncAll();
+    // Cached balances only: a live check right after signing in can make the bank ask for another sign-in.
+    const results = await syncAll({ live: false });
     return json({ itemId, results });
   } catch (e) {
     if (!(e instanceof PlaidError)) console.error('[exchange]', e instanceof Error ? e.stack ?? e.message : e);

@@ -252,9 +252,13 @@ export default function Dashboard({ initial, userName, userEmail, demo = false, 
         forgetToken();
         void run(mode.itemId ? 'Refreshing your bank' : 'Saving your bank', async () => {
           // Reopening an existing login keeps the same saved login: nothing to exchange, just refresh.
-          if (mode.itemId) await api('/api/plaid/updated', { itemId: mode.itemId, consent: mode.consent });
-          else await api('/api/plaid/exchange', { publicToken, institutionName: meta?.institution?.name });
+          let problem: string | null = null;
+          if (mode.itemId) {
+            const { results } = await api<{ results: SyncOutcome[] }>('/api/plaid/updated', { itemId: mode.itemId, consent: mode.consent });
+            problem = syncProblem(results);
+          } else await api('/api/plaid/exchange', { publicToken, institutionName: meta?.institution?.name });
           await refresh();
+          if (problem) throw new Error(problem);
         }, mode.itemId ? `${mode.consent ?? 'fix'}:${mode.itemId}` : 'link');
       },
       onExit: (err: { error_code?: string; error_message?: string; display_message?: string } | null, meta: unknown) => {
@@ -498,7 +502,7 @@ export default function Dashboard({ initial, userName, userEmail, demo = false, 
               </div>
               {it.status !== 'ok' && (
                 <Button variant="outline" size="sm" disabled={!!busy} loading={busyKey === `fix:${it.id}`} onClick={() => connect(it.id)}>
-                  <AlertTriangle /> {it.status === 'reconnect' ? 'Reconnect' : 'Fix'}
+                  <AlertTriangle /> {busyKey === `fix:${it.id}` ? 'Connecting' : it.status === 'reconnect' ? 'Reconnect' : 'Fix'}
                 </Button>
               )}
             </li>
