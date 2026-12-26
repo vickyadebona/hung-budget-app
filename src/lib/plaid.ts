@@ -256,7 +256,8 @@ async function fetchAccounts(token: string, live: boolean): Promise<{ accounts: 
 }
 
 async function syncAccounts(sql: Sql, itemId: string, token: string, live: boolean): Promise<void> {
-  const { accounts } = await fetchAccounts(token, live);
+  const { accounts, live: gotLive } = await fetchAccounts(token, live);
+  if (gotLive) await sql.query('UPDATE items SET live_ok = true WHERE id = $1 AND live_ok IS DISTINCT FROM true', [itemId]);
   const now = new Date().toISOString();
   for (const a of accounts) {
     await sql.query(
@@ -343,23 +344,34 @@ export async function liabilitiesAllowed(itemId: string): Promise<void> {
 }
 
 /**
+ * After the owner signed in again to repair a bank. Some banks (Target) want a fresh sign-in for every live balance
+ * check, so asking for one breaks the login that was just repaired. If a bank has never answered a live check,
+ * stop asking it and use the balances Plaid already has.
+ */
+export async function loginRepaired(itemId: string): Promise<void> {
+  const sql = await db();
+  await sql.query('UPDATE items SET live_ok = false WHERE id = $1 AND live_ok IS NULL', [itemId]);
+}
+
+/**
  * Pull the latest balances, transactions and recurring charges for every linked bank. One bank failing never blocks the rest.
  * live: ask each bank for up-to-the-minute balances. Plaid bills that per call in production, so only a refresh
- * someone tapped asks for it; the daily job uses the balances Plaid already has.
+ * someone tapped asks for it; the daily job uses the balances Plaid already has. Banks marked live_ok = false are never asked.
+ * itemId: sync only that bank.
  */
-export async function syncAll({ live = true }: { live?: boolean } = {}): Promise<SyncResult[]> {
+export async function syncAll({ live = true, itemId }: { live?: boolean; itemId?: string } = {}): Promise<SyncResult[]> {
   const sql = await db();
   if (inDemo()) {
     // Nothing to fetch: just make the demo look freshly updated.
     await sql.query('UPDATE items SET last_synced_at = $1', [new Date().toISOString()]);
     return [];
   }
-  const items = (await sql.query('SELECT id, institution_name, token_enc, cursor, liabilities FROM items WHERE plaid_env = $1 ORDER BY created_at', [plaidEnv()])).rows;
+  const items = (await sql.query('SELECT id, institution_name, token_enc, cursor, liabilities, live_ok FROM items WHERE plaid_env = $1 AND ($2::text IS NULL OR id = $2) ORDER BY created_at', [plaidEnv(), itemId ?? null])).rows;
   const results: SyncResult[] = [];
   for (const it of items) {
     try {
       const token = decrypt(it.token_enc, tokenKey());
-      await syncAccounts(sql, it.id, token, live);
+      await syncAccounts(sql, it.id, token, live && it.live_ok !== false);
       const { cursor, added } = await syncTransactions(sql, it.id, token, it.cursor ?? null);
       await sql.query(`UPDATE items SET cursor = $2, status = 'ok', last_synced_at = $3 WHERE id = $1`, [it.id, cursor, new Date().toISOString()]);
       await syncRecurring(sql, it.id, token);

@@ -109,6 +109,8 @@ export const SCHEMA = [
   )`,
   // 'ok', 'consent' (needs the owner to allow it), 'unsupported', or null (not tried yet).
   `ALTER TABLE items ADD COLUMN IF NOT EXISTS liabilities text`,
+  // Whether the bank answers live balance checks: true, false (use cached balances only), or null (not known yet).
+  `ALTER TABLE items ADD COLUMN IF NOT EXISTS live_ok boolean`,
   // Each card's interest rates from Plaid: [{ type, pct, balance, interest }].
   `ALTER TABLE card_liabilities ADD COLUMN IF NOT EXISTS aprs jsonb`,
   // What Link (Stripe's wallet) emails say: charges, renewals and payments coming up. One row per item in an email.
